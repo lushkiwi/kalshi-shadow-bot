@@ -23,6 +23,7 @@ bankroll = 1000.0            # default per-strategy starting bankroll, dollars
 max_cost_per_market = 50.0   # default cap on dollars at risk per strategy per market
 participation = 0.25         # max fraction of displayed size a shadow order may take
 max_fill_delay = 5.0         # a taker order with no usable book within this many seconds is cancelled
+trade_lag = 6.0              # public prints reach us up to ~5s late; a cancelled quote can still be filled by a print from before the cancel
 maker_cross_fill = true      # a resting bid fills if a later book offers that side at or below it (pessimistic for makers)
 
 # One [[strategy]] block per shadow strategy instance. `kind` picks the class,

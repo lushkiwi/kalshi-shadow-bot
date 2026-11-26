@@ -419,12 +419,13 @@ def test_unrestated_quote_is_cancelled_but_stays_live_for_the_latency(setup):
     b.on_tick(t2)
     f = fills(store)
     assert len(f) == 1 and f[0]["qty"] == 3 and f[0]["ts"] == 102.6      # the 103.2 print was too late
-    o = orders(store, side="yes")[0]
-    assert (o["status"], o["filled_qty"], o["closed_ts"]) == ("partial", 3, 103.0)
     # returning no intents at all cancels the rest
     b.submit(s, t2, [])
     assert b.position("s1", tk).resting == ()
-    b.on_tick(tick(105.0, yes_bids=book))
+    # the orders are only closed once no late-delivered print could still fill them (trade_lag)
+    b.on_tick(tick(111.0, yes_bids=book))
+    o = orders(store, side="yes")[0]
+    assert (o["status"], o["filled_qty"], o["closed_ts"]) == ("partial", 3, 103.0)
     o = orders(store, side="no")[0]
     assert (o["status"], o["filled_qty"]) == ("cancelled", 0)
     assert not b._by_ticker                               # nothing left working: per-tick cost is nil
@@ -440,8 +441,34 @@ def test_moving_a_quote_creates_a_new_order(setup):
     rows = orders(store)
     assert [(o["price"], o["status"]) for o in rows] == [(0.49, "resting"), (0.48, "resting")]
     b.on_tick(tick(103.0))
+    assert b.position("s1", market().ticker).resting == (("yes", 0.48, 10.0),)
+    b.on_tick(tick(109.0))                                # past trade_lag: the old order is closed
     rows = orders(store)
     assert [(o["price"], o["status"]) for o in rows] == [(0.49, "cancelled"), (0.48, "resting")]
+
+
+def test_print_delivered_after_the_cancel_landed_still_fills_the_cancelled_quote(setup):
+    """The feed delivers prints seconds late. A print from while the quote was live must fill
+    it even though the cancel has landed by the time we hear of it; later prints must not."""
+    b, s, store = setup
+    book = ((0.48, 100.0),)
+    tk = market().ticker
+    t0 = tick(100.0, yes_bids=book)
+    b.submit(s, t0, [maker("yes", 0.49, 10)])
+    t1 = tick(102.0, yes_bids=book)
+    b.on_tick(t1)
+    b.submit(s, t1, [])                                   # cancel lands at 103
+    b.on_tick(tick(104.0, yes_bids=book))                 # cancel has landed, nothing heard yet
+    assert fills(store) == []
+    reserved_after_cancel = b._by_ticker[tk]["s1"].reserved()
+    assert reserved_after_cancel == 0                     # a cancelled quote ties up no capital
+    b.on_tick(tick(106.0, yes_bids=book, trades=[sold_yes(102.5, 0.49, 4), sold_yes(103.5, 0.49, 4)]))
+    f = fills(store)
+    assert len(f) == 1 and f[0]["qty"] == 4 and f[0]["ts"] == 102.5
+    b.on_tick(tick(110.0, yes_bids=book))
+    o = orders(store)[0]
+    assert (o["status"], o["filled_qty"], o["closed_ts"]) == ("partial", 4, 103.0)
+    assert not b._by_ticker
 
 
 def test_crossed_book_fills_a_stale_bid_in_full(setup):

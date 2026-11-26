@@ -119,16 +119,20 @@ class _Quote:
 
 class _Work:
     """Working orders of one strategy in one market."""
-    __slots__ = ("takers", "quotes", "zombies")
+    __slots__ = ("takers", "quotes", "zombies", "ghosts")
 
     def __init__(self) -> None:
         self.takers: list[_Taker] = []
         self.quotes: dict[tuple[Side, float], list[_Quote]] = {}   # live quotes, FIFO per level
         self.zombies: list[_Quote] = []                            # cancel in flight
+        # Cancel has landed, but a print from before the cancel may still be delivered: the
+        # feed hands over prints several seconds late. Kept only so such a print can fill them.
+        self.ghosts: list[_Quote] = []
 
     def all_quotes(self) -> list[_Quote]:
         out = [q for lst in self.quotes.values() for q in lst]
         out.extend(self.zombies)
+        out.extend(self.ghosts)
         return out
 
     def reserved(self) -> float:
@@ -143,7 +147,7 @@ class _Work:
         return total
 
     def empty(self) -> bool:
-        return not (self.takers or self.quotes or self.zombies)
+        return not (self.takers or self.quotes or self.zombies or self.ghosts)
 
 
 class _Strat:
@@ -163,7 +167,7 @@ class ShadowBroker:
     """See the module docstring for the fill model. `broker_cfg` is the [broker] config table.
 
     Keys read (with defaults): latency 1.0, bankroll 1000.0, max_cost_per_market 50.0,
-    participation 0.25, max_fill_delay 5.0, maker_cross_fill true, commit_interval 1.0 (wall
+    participation 0.25, max_fill_delay 5.0, maker_cross_fill true, trade_lag 6.0, commit_interval 1.0 (wall
     seconds between commits), commit_every 500 (writes that force a commit).
     """
 
@@ -177,6 +181,7 @@ class ShadowBroker:
         self.participation = float(cfg.get("participation", 0.25))
         self.max_fill_delay = float(cfg.get("max_fill_delay", 5.0))
         self.maker_cross_fill = bool(cfg.get("maker_cross_fill", True))
+        self.trade_lag = float(cfg.get("trade_lag", 6.0))
         self.commit_interval = float(cfg.get("commit_interval", 1.0))
         self.commit_every = int(cfg.get("commit_every", 500))
         if self.latency < 0 or not 0.0 < self.participation <= 1.0:
@@ -388,7 +393,7 @@ class ShadowBroker:
         for name in list(works):
             st = self._strats[name]
             w = works[name]
-            if w.quotes or w.zombies:
+            if w.quotes or w.zombies or w.ghosts:
                 self._tick_quotes(st, w, tick, closed)
             if w.takers:
                 self._tick_takers(st, w, tick, closed)
@@ -509,11 +514,21 @@ class ShadowBroker:
         if w.zombies:
             keep = []
             for q in w.zombies:
-                if q.remaining < MIN_QTY or closed or q.cancel_at <= tick.ts:
+                if q.remaining < MIN_QTY or closed:
                     self._close_quote(q, min(tick.ts, q.cancel_at), cancelled=q.remaining >= MIN_QTY)
+                elif q.cancel_at <= tick.ts:
+                    w.ghosts.append(q)       # cancelled, but late prints may still show a fill
                 else:
                     keep.append(q)
             w.zombies = keep
+        if w.ghosts:
+            keep = []
+            for q in w.ghosts:
+                if q.remaining < MIN_QTY or closed or q.cancel_at + self.trade_lag <= tick.ts:
+                    self._close_quote(q, q.cancel_at, cancelled=q.remaining >= MIN_QTY)
+                else:
+                    keep.append(q)
+            w.ghosts = keep
 
     # ---- settlement ------------------------------------------------------------------------
 
