@@ -34,3 +34,17 @@ $1,000 notional bankroll each, at most $25 at risk per market:
 - Is `fv_maker` filled mostly just before the market moves against it (adverse selection)? Compare
   its P&L per contract with the mid one minute after each fill if that is cheap to compute.
 - Do not tune anything yet; the first days are for checking the plumbing.
+
+**Launch notes (same night).**
+- The bot started at 07:47 UTC, 13 minutes before Kalshi's weekly maintenance (Thursdays about
+  08:00-10:00 UTC). It recorded one partial window with 21 shadow fills, then idled as designed.
+  Those four markets had not settled when this was written. The first review must confirm that
+  the bot resumed ticking at 10:00 UTC by itself and that those fills received a result and P&L.
+  This is the first time the live path has crossed a maintenance gap, so check it rather than assume.
+- Fixed before launch: maker quotes cancelled a few seconds before a late-delivered print were
+  missing that fill (flattering the maker). See commit "Broker: let late-delivered prints fill
+  quotes cancelled after the print".
+- Early basis readings from the feed test (two or three settlements per asset): BTC about 0 bp,
+  ETH about -2.7 bp, SOL about -1.5 bp, XRP about -1.0 bp, each stable to a few tenths. The bias
+  correction needs 5 settlements before it switches on; check it has.
+- The database grows about 260 MB per day.

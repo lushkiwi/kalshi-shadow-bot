@@ -35,6 +35,10 @@ orders, and none may be added without the owner asking for it in person.
 .venv/bin/python -m pytest -q                              # must pass before any restart
 scripts/botctl.sh status|start|stop|restart|logs           # the launchd service
 ```
+Kalshi closes for weekly maintenance on Thursdays, about 08:00-10:00 UTC. No markets exist
+then, the markets that closed at 08:00 settle late, and the bot idles (`status` says so and
+stays healthy; the `kalshi` heartbeat shows not-ok). That gap is expected, not a fault.
+
 The bot runs as the launchd agent `com.kalshi.shadowbot` (see `scripts/botctl.sh`); logs are in
 `logs/bot.log`. It only records while this Mac is awake.
 

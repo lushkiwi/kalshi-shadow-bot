@@ -201,10 +201,23 @@ def _status(args) -> None:
                     "SELECT strategy, version, SUM(pnl) AS pnl FROM fills WHERE run = 'live' "
                     "GROUP BY strategy, version")},
         }
+        hb = store.query("SELECT ts, detail FROM heartbeats WHERE component = 'engine' ORDER BY ts DESC LIMIT 1")
     except sqlite3.Error as e:
         print(f"database error: {e}")
         sys.exit(1)
-    healthy = out["last_tick_age_s"] is not None and out["last_tick_age_s"] < 30
+    # The engine writes a heartbeat every minute even when Kalshi has no market open (weekly
+    # maintenance, Thursdays about 08:00-10:00 UTC). Then there are no ticks, and that is healthy.
+    hb_age = None if not hb else now - hb[0]["ts"]
+    open_markets = None
+    if hb:
+        with contextlib.suppress(ValueError, TypeError):
+            open_markets = json.loads(hb[0]["detail"]).get("open")
+    out["engine_heartbeat_age_s"] = None if hb_age is None else round(hb_age, 1)
+    out["open_markets"] = open_markets
+    ticking = out["last_tick_age_s"] is not None and out["last_tick_age_s"] < 30
+    idle = hb_age is not None and hb_age < 180 and open_markets == 0
+    out["state"] = "recording" if ticking else "idle: bot is up, Kalshi has no open market" if idle else "down or stale"
+    healthy = ticking or idle
     out["healthy"] = healthy
     print(json.dumps(out, indent=2))
     sys.exit(0 if healthy else 2)
