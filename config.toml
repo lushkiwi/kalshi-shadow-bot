@@ -1,0 +1,228 @@
+# Kalshi 15-minute crypto shadow bot configuration.
+# SHADOW ONLY. There is no live-trading switch in this file on purpose.
+
+[bot]
+db = "data/kalshi.db"
+tick_interval = 1.0          # seconds between ticks per market
+book_depth = 5               # levels per side recorded and shown to strategies
+
+[kalshi]
+base_url = "https://api.elections.kalshi.com/trade-api/v2"
+series = ["KXBTC15M", "KXETH15M", "KXSOL15M", "KXXRP15M"]
+
+[spot]
+# Exchanges whose USD mids feed the composite that stands in for the CF Benchmarks index.
+exchanges = ["coinbase", "kraken", "bitstamp", "gemini"]
+stale_after = 5.0            # seconds before an exchange quote is dropped from the composite
+sigma_lookbacks = [60, 300, 1800]
+ret_lookbacks = [10, 60, 300]
+
+[broker]
+latency = 1.0                # seconds between a taker decision and the book it fills against
+bankroll = 1000.0            # default per-strategy starting bankroll, dollars
+max_cost_per_market = 50.0   # default cap on dollars at risk per strategy per market
+participation = 0.25         # max fraction of displayed size a shadow order may take
+max_fill_delay = 5.0         # a taker order with no usable book within this many seconds is cancelled
+maker_cross_fill = true      # a resting bid fills if a later book offers that side at or below it (pessimistic for makers)
+
+# One [[strategy]] block per shadow strategy instance. `kind` picks the class,
+# `version` must be bumped whenever params or logic change.
+#
+# Params shared by every kind (input health + the pricing model):
+#   bankroll, max_cost_per_market   read by the shadow broker as this strategy's limits
+#   max_spot_age, max_book_age      seconds; older inputs mean "do nothing this tick"
+#   min_sources                     exchanges that must be feeding the spot composite
+#   sigma_weights / sigma_required  variance blend of Spot.sigma lookbacks; required ones must exist
+#   sigma_floor                     vol floor per sqrt(second) (2e-5 is about 11% annualised)
+#   vol_mult, dof                   vol scale; Student-t dof (variance-matched), 0 = normal
+#   basis_std_floor                 minimum assumed composite-vs-index noise (fraction)
+#   p_clamp                         model probability is kept in [p_clamp, 1 - p_clamp]
+#   min_window_coverage             in the final 60s, share of elapsed seconds we must have sampled
+# Unknown keys are an error at startup, so a typo cannot silently fall back to a default.
+
+# Model taker over the whole market: buys a side when its ask is below shrunk fair value by
+# more than the fee plus min_edge.
+[[strategy]]
+name = "fv_taker"
+kind = "fv_taker"
+version = "1"
+enabled = true
+[strategy.params]
+bankroll = 1000.0            # same as the broker default, stated so results are self-describing
+max_cost_per_market = 25.0   # at most 2.5% of bankroll at risk in one 15-minute market
+tau_min = 60.0               # stay out of the averaging window (fv_late covers it)
+tau_max = 840.0              # skip the first minute: strike and books are still settling
+min_edge = 0.02              # 2c per contract after fees, on top of the shrink; expect few trades (the study found no taker edge)
+market_weight = 0.75         # fair value = 1/4 model + 3/4 market mid; research/historical_study.md puts 0.13 +/- 0.06 on the model
+kelly_fraction = 0.10        # a tenth of Kelly: the edge estimate is unproven
+max_qty = 25.0               # contracts per order, small next to displayed size
+min_qty = 1.0                # below one contract the cent-rounded fee eats the edge
+cooldown = 30.0              # seconds between entries per market, so one signal is not bought repeatedly
+price_min = 0.10             # outside 10c-90c the edge is small next to model error
+price_max = 0.90
+slippage = 0.0               # IOC limit = the ask we saw; a worse price is a miss, not a fill
+max_spot_age = 3.0           # a few missed 1 Hz updates at most
+max_book_age = 3.0
+min_sources = 2              # need at least two exchanges agreeing on spot
+sigma_weights = { "60" = 0.2, "300" = 0.5, "1800" = 0.3 }   # 5-minute vol anchors, 1-minute reacts
+sigma_required = ["300"]     # no trading until 5 minutes of spot history exist
+sigma_floor = 0.00002        # never price as if vol were below ~11% annualised
+vol_mult = 1.0               # no adjustment until recorded data says otherwise
+dof = 6.0                    # moderately fat tails (excess kurtosis 3)
+basis_std_floor = 0.00015    # assume at least 1.5bp of noise between our composite and the index (study: ~1.3bp for one exchange)
+p_clamp = 0.005              # never more than 99.5% sure
+min_window_coverage = 0.5    # unused outside the final 60s
+
+# The same class restricted to the final ~75 seconds, where the 60s averaging rule matters most
+# and the running mean of the window makes the outcome increasingly determined.
+[[strategy]]
+name = "fv_late"
+kind = "fv_taker"
+version = "1"
+enabled = true
+[strategy.params]
+bankroll = 1000.0
+max_cost_per_market = 25.0
+tau_min = 5.0                # leave time for the 1s latency and one retry of the book before close
+tau_max = 75.0               # from just before the averaging window opens
+min_edge = 0.02              # same bar as fv_taker
+market_weight = 0.7          # untested region (the study could not see inside the last minute); slightly more model than fv_taker
+kelly_fraction = 0.10
+max_qty = 25.0
+min_qty = 1.0
+cooldown = 10.0              # shorter: the whole trading window is 70 seconds
+price_min = 0.05             # late prices sit near the extremes, so allow a wider band
+price_max = 0.95
+slippage = 0.0
+max_spot_age = 2.0           # stricter: a 2s-old spot is a large error this close to settlement
+max_book_age = 2.0
+min_sources = 3              # a few bps of composite error decides these, so require 3 of 4 exchanges
+sigma_weights = { "60" = 0.5, "300" = 0.4, "1800" = 0.1 }   # short horizon: lean on recent vol
+sigma_required = ["300"]
+sigma_floor = 0.00002
+vol_mult = 1.0
+dof = 6.0
+basis_std_floor = 0.0002     # 2bp: finishes within ~2bp of the strike are unknowable to us (study section 6)
+p_clamp = 0.005
+min_window_coverage = 0.5    # skip if we sampled less than half of the window so far (e.g. after a restart)
+
+# Model maker: rests one bid per side at fair value minus a margin. Maker fees are zero on
+# these series, so this tests whether spread capture survives adverse selection.
+[[strategy]]
+name = "fv_maker"
+kind = "fv_maker"
+version = "1"
+enabled = true
+[strategy.params]
+bankroll = 1000.0
+max_cost_per_market = 25.0
+tau_min = 120.0              # pull quotes two minutes before close: late flow is the best informed
+tau_max = 840.0              # skip the first minute
+margin = 0.01                # bid at most fair - 1c: with a one-tick market this joins the best bid only on the side the model favours by ~2c
+inv_skew = 0.005             # at full inventory shift quotes half a cent against it (must be <= margin)
+market_weight = 0.75         # same shrink as fv_taker
+quote_qty = 10.0             # contracts per quote
+max_inventory = 30.0         # max net contracts per market
+improve = false              # join the best bid, never step ahead of it
+requote_band = 0.01          # keep a quote (and its queue position) while within 1c of target
+price_min = 0.10             # do not quote the extremes, where one tick is a large share of the price
+price_max = 0.90
+max_spot_age = 3.0           # stale inputs cancel all quotes
+max_book_age = 3.0
+min_sources = 2
+sigma_weights = { "60" = 0.2, "300" = 0.5, "1800" = 0.3 }
+sigma_required = ["300"]
+sigma_floor = 0.00002
+vol_mult = 1.0
+dof = 6.0
+basis_std_floor = 0.00015
+p_clamp = 0.005
+min_window_coverage = 0.5    # unused: never quotes inside the final 60s
+
+# Control: coin-flip side at random times. No edge by construction, so its loss per contract
+# is the cost of trading (half-spread + fee) under the shadow fill model.
+[[strategy]]
+name = "ctl_random"
+kind = "random_taker"
+version = "1"
+enabled = true
+[strategy.params]
+bankroll = 1000.0
+max_cost_per_market = 25.0
+entries_per_market = 2       # enough trades per day for a tight cost estimate
+qty = 10.0                   # small, but large enough that cent-rounding of the fee is minor
+tau_min = 30.0               # entry times are uniform over [tau_min, tau_max] seconds to close
+tau_max = 870.0
+price_min = 0.05             # skip entries where the chosen side is nearly decided
+price_max = 0.95
+seed = 1                     # with name + ticker, fixes times and sides so replays match live
+max_spot_age = 3.0           # same input-health gate as the model strategies, for comparability
+max_book_age = 3.0
+min_sources = 2
+sigma_weights = { "60" = 0.2, "300" = 0.5, "1800" = 0.3 }   # model p is recorded, not used to decide
+sigma_required = ["300"]
+sigma_floor = 0.00002
+vol_mult = 1.0
+dof = 6.0
+basis_std_floor = 0.00015
+p_clamp = 0.005
+min_window_coverage = 0.5
+
+# Control: buy the favourite late. Tests the favourite/longshot bias without any model.
+[[strategy]]
+name = "ctl_favorite"
+kind = "favorite_taker"
+version = "1"
+enabled = true
+[strategy.params]
+bankroll = 1000.0
+max_cost_per_market = 25.0
+price_lo = 0.85              # buy the favourite when its ask is inside [price_lo, price_hi]
+price_hi = 0.97
+tau_min = 60.0               # before the averaging window
+tau_max = 300.0              # last five minutes only
+qty = 10.0
+max_entries_per_market = 1   # one independent observation per market
+cooldown = 60.0              # only matters if max_entries_per_market is raised
+max_spot_age = 3.0
+max_book_age = 3.0
+min_sources = 2
+sigma_weights = { "60" = 0.2, "300" = 0.5, "1800" = 0.3 }   # model p is recorded, not used to decide
+sigma_required = ["300"]
+sigma_floor = 0.00002
+vol_mult = 1.0
+dof = 6.0
+basis_std_floor = 0.00015
+p_clamp = 0.005
+min_window_coverage = 0.5
+
+# Control: the one positive-looking cell in research/historical_study.md (idea 9), pre-registered
+# here exactly as written there so the shadow record is a clean out-of-sample test: buy the
+# favourite the first time its ask is 0.97-0.99 with 3-10 minutes left, once per market.
+# The study's estimate is +0.25c +/- 0.15c per contract - a hypothesis, not an edge.
+[[strategy]]
+name = "ctl_fav_extreme"
+kind = "favorite_taker"
+version = "1"
+enabled = true
+[strategy.params]
+bankroll = 1000.0
+max_cost_per_market = 25.0
+price_lo = 0.97              # the study's band
+price_hi = 0.99
+tau_min = 180.0              # 3 to 10 minutes before close
+tau_max = 600.0
+qty = 25.0                   # larger than the other controls: at 98c the cent-rounded fee on 10 contracts would double the cost
+max_entries_per_market = 1   # one entry per market, as in the study's deflated estimate
+cooldown = 60.0              # only matters if max_entries_per_market is raised
+max_spot_age = 3.0
+max_book_age = 3.0
+min_sources = 2
+sigma_weights = { "60" = 0.2, "300" = 0.5, "1800" = 0.3 }   # model p is recorded, not used to decide
+sigma_required = ["300"]
+sigma_floor = 0.00002
+vol_mult = 1.0
+dof = 6.0
+basis_std_floor = 0.00015
+p_clamp = 0.005
+min_window_coverage = 0.5

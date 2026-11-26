@@ -1,0 +1,14 @@
+# secrets
+crypto_bot.txt
+*.pem
+*.key
+.env
+# runtime
+.venv/
+data/
+logs/
+__pycache__/
+*.pyc
+.pytest_cache/
+research/cache/
+reports/
