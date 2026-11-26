@@ -471,6 +471,37 @@ def test_print_delivered_after_the_cancel_landed_still_fills_the_cancelled_quote
     assert not b._by_ticker
 
 
+def test_late_print_on_a_cancelled_quote_cannot_push_the_market_past_its_cap(store):
+    """A cancelled quote frees its budget, a newer quote takes it, then a late print fills the
+    old one after all. The later fill gives way so cost stays within max_cost_per_market."""
+    b = ShadowBroker(store, CFG)
+    s = Dummy(max_cost_per_market=10.0)
+    b.register(s)
+    book = ((0.48, 100.0),)
+    tk = market().ticker
+    t0 = tick(100.0, yes_bids=book)
+    b.submit(s, t0, [maker("yes", 0.49, 20)])             # $9.80 of the $10 cap
+    t1 = tick(102.0, yes_bids=book)
+    b.on_tick(t1)
+    b.submit(s, t1, [])                                   # cancel lands at 103
+    t2 = tick(104.0, yes_bids=book)
+    b.on_tick(t2)
+    b.submit(s, t2, [maker("yes", 0.48, 20)])             # the freed budget goes to a new quote
+    assert b.position("s1", tk).resting == (("yes", 0.48, 20.0),)
+    # Heard at 106: 10 sold to the old quote at 102.5 (before its cancel), then 20 through the new one.
+    t3 = tick(106.0, yes_bids=book, trades=[sold_yes(102.5, 0.49, 10), sold_yes(105.5, 0.47, 20)])
+    b.on_tick(t3)
+    assert [(f["price"], f["qty"], f["ts"]) for f in fills(store)] == [(0.49, 10, 102.5), (0.48, 10, 105.5)]
+    pos = b.position("s1", tk)
+    assert pos.cost == pytest.approx(9.7) and pos.cost <= 10.0
+    assert pos.resting == (("yes", 0.48, 10.0),)          # the part that did not fit is still unfilled
+    b.submit(s, t3, [])
+    b.on_tick(tick(108.0, yes_bids=book))
+    b.on_tick(tick(115.0, yes_bids=book))
+    assert [(o["price"], o["status"], o["filled_qty"]) for o in orders(store)] == \
+        [(0.49, "partial", 10), (0.48, "partial", 10)]
+
+
 def test_crossed_book_fills_a_stale_bid_in_full(setup):
     b, s, store = setup
     t0 = tick(100.0)                                      # YES 0.49 / 0.51

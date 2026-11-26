@@ -31,7 +31,9 @@ Makers (resting bids; the intents of a tick are the full quote set for that stra
 Limits (every order): cost + fees already in the market + everything still working there must
 stay within the strategy's max_cost_per_market, and strategy-wide within
 bankroll + min(0, realized P&L) - open cost - working orders. Orders are clipped to fit;
-what cannot fit at all is rejected (counted in `rejected`, not persisted).
+what cannot fit at all is rejected (counted in `rejected`, not persisted). A cancelled quote
+frees its budget at once but can still be filled by a late-delivered print; if newer quotes
+have used that budget, fills are cut back (oldest fill first) so the market cap always holds.
 YES and NO holdings in one market are NOT netted: both stay on the books until settlement.
 """
 from __future__ import annotations
@@ -492,9 +494,17 @@ class ShadowBroker:
                     if ask is not None and ask <= q.price + EPS:
                         q.cross += fill(q, q.remaining, bts)
 
-        for q, qty, ts in got.values():
-            fee = maker_fee(q.price, qty, q.fee_type, q.fee_mult)
-            self._record_fill(st, q.id, ticker, q.side, "maker", q.price, qty, fee, ts)
+        # Oldest fill first, so that when the cap binds it is the later fill that gives way.
+        for q, qty, ts in sorted(got.values(), key=lambda rec: (rec[2], rec[0].id)):
+            keep = self._fit_cap(st, ticker, q, qty)
+            if keep < qty:                       # over the market cap: the excess stays unfilled
+                q.filled -= qty - keep
+                q.remaining += qty - keep
+                q.cross = min(q.cross, q.filled)
+                qty = keep
+            if qty >= MIN_QTY:
+                fee = maker_fee(q.price, qty, q.fee_type, q.fee_mult)
+                self._record_fill(st, q.id, ticker, q.side, "maker", q.price, qty, fee, ts)
             if q.remaining >= MIN_QTY:
                 self.store.execute("UPDATE orders SET filled_qty = ? WHERE id = ?", (q.filled, q.id))
                 self._dirty += 1
@@ -661,6 +671,29 @@ class ShadowBroker:
                 works.pop(st.name, None)
                 if not works:
                     del self._by_ticker[ticker]
+
+    def _fit_cap(self, st: _Strat, ticker: str, q: _Quote, qty: float) -> float:
+        """How much of a maker fill of `qty` fits under the strategy's cap for this market.
+
+        Working quotes are reserved against the cap, so their fills always fit. The exception
+        is a quote whose cancel has landed (a ghost): its budget is free for new quotes, yet a
+        late-delivered print can still fill it. With real fill notices the strategy would have
+        known about that fill before sending the newer quotes, so whichever fill comes later
+        is cut back rather than letting the position exceed max_cost_per_market.
+        """
+        p = st.pos.get(ticker)
+        room = st.max_cost - ((p.cost + p.fees) if p is not None else 0.0)
+
+        def cost(n: float) -> float:
+            return n * q.price + maker_fee(q.price, n, q.fee_type, q.fee_mult)
+
+        if cost(qty) <= room + EPS:
+            return qty
+        step = _lot(qty)
+        keep = _floor_qty(min(qty, max(0.0, room) / q.price), step)
+        while keep >= MIN_QTY and cost(keep) > room + EPS:
+            keep = _floor_qty(keep - step, step)
+        return keep if keep >= MIN_QTY else 0.0
 
     def _room(self, st: _Strat, ticker: str) -> float:
         """Dollars this strategy may still commit in `ticker`, after everything already working."""
