@@ -122,3 +122,21 @@ If no margin gets the 60 s markout above zero, a 1 Hz maker has no edge here and
 - Run `scripts/markout.py` again. Does `ctl_random` stay near -2c, and `fv_maker` near -1.4c?
 - With about 96 windows a day, the verdict column starts to mean something from 2026-11-27.
   H1 can be tested then, not before.
+
+## 2026-11-26 — note between reviews (21:05 UTC, 45 windows)
+
+Not a review; one observation for the next one to check. No change made.
+
+`fv_late` v1 has lost $94.52 on $167.83 staked (53 fills, 20 windows). It buys the long shot
+near the strike in the last 75 s: average price 4-20c, spot 1.3-2.7 bp from the strike. For the
+side it buys the model says 36-60% (by asset: BTC 0.39, ETH 0.60, SOL 0.36, XRP 0.50), the
+market says 8-20%, and the side won 10%, 11%, 2% and 0% of contracts. The market is right and
+the model is far too uncertain here. Fills are selected for disagreement, so some gap is
+expected, but not this much.
+
+Treat as a possible mechanical fault before treating it as performance (runbook step 3):
+check the in-window branch of `prob_yes` (running mean, remaining variance at tau < 60), the
+sign and size of the basis bias correction (ETH/SOL/XRP are -1.5 to -1.9 bp, BTC is 0, and ETH
+is the worst), and the basis-noise term, which at std 0.4-0.8 bp is as large as the distance
+to the strike. A calibration table of `p_model` vs outcome for all ticks with tau < 60 (not
+only fills) would separate "model is wrong" from "fills are selected".
