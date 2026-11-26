@@ -48,3 +48,77 @@ $1,000 notional bankroll each, at most $25 at risk per market:
   ETH about -2.7 bp, SOL about -1.5 bp, XRP about -1.0 bp, each stable to a few tenths. The bias
   correction needs 5 settlements before it switches on; check it has.
 - The database grows about 260 MB per day.
+
+## 2026-11-26 — first daily review (15:15 UTC, 7.5 hours after launch)
+
+**Health.** Healthy, no crash since launch. 78,600 ticks, exactly 1 per second per asset; the
+only gap is the maintenance window (07:59:59-10:00:00 UTC). The launch-night questions:
+- The bot resumed by itself at 10:00:00 UTC. The four markets that closed at 08:00 settled at
+  10:06 and the 21 pre-maintenance fills got a result and P&L. Nothing is unsettled.
+- Basis against the official value, 22 settlements per asset (median, bp): BTC -0.0, ETH -2.0,
+  SOL -1.4, XRP -1.6; std 0.4-0.8. The bias correction switched on at the 5th settlement (11:00 UTC).
+- Settlement is recorded a median 11 s after close. The database grows about 270 MB per day.
+- Log: four warnings in total (Kalshi 500s during maintenance, one Bitstamp reconnect).
+
+**Scoreboard (22 windows, 88 markets).** Every strategy is "insufficient data"; 100 windows are
+needed before any verdict.
+
+| Strategy | Fills | Net P&L | 95% CI of total | Markout at fill, c/contract |
+|---|---|---|---|---|
+| `ctl_random` | 99 | -$0.61 | -$97 to +$94 | -2.06 +/- 0.22 |
+| `ctl_favorite` | 49 | +$11.29 | -$26 to +$44 | -1.30 +/- 0.14 |
+| `ctl_fav_extreme` | 23 | -$12.28 | -$63 to +$16 | -0.31 +/- 0.06 |
+| `fv_taker` | 22 | -$23.65 | -$79 to +$25 | -1.85 +/- 0.58 |
+| `fv_late` | 21 | +$4.50 | -$64 to +$90 | -1.70 +/- 0.21 |
+| `fv_maker` | 611 | -$229.94 | -$431 to -$50 (t -2.2, p 0.04, fails Bonferroni) | -1.37 +/- 0.10 |
+
+Markout = the side's mid at the fill minus price and fee (new: `scripts/markout.py`, read-only).
+It is the low-noise answer to "was this a good price", where settlement P&L is one coin flip per
+window.
+
+**What this shows.**
+- `ctl_random` costs 2.06c per contract at the fill, as the study predicted (2-2.5c). Its
+  settlement P&L of about zero is luck. The taker fill model behaves as intended.
+- `fv_maker` is being picked off, which answers the launch question. 78% of its contracts come
+  from the crossed-book rule (the market moved through the quote), the median fill is 2.0 s after
+  the quote was placed, and the fill is 1.4c worse than the mid at that moment, still about
+  -1.6c +/- 0.8 a minute later. Early in a window fair value moves about a tick per second, and a
+  quote here is exposed for about 2 s. Of the -$230, about -$65 is this adverse selection and the
+  rest is the direction of 22 windows (noise). 84% of its fills land in its first minute of
+  quoting (13-14 minutes to close), where it spends the whole $25, so it says nothing yet about
+  the rest of the window.
+- The takers and the two favourite controls have too few fills to say anything.
+
+**Properties of the fill model worth knowing (not changed).**
+- Effective taker latency is 1.9 s, not the configured 1.0 s: with 1 Hz books the first book
+  that is at least 1.0 s newer than the decision is two polls later. Pessimistic, and the
+  reason 25-57% of taker orders miss.
+- Replay reproduces live fills market by market for every strategy, with two exceptions: the
+  launch window (live was restarted three times in it) and the first BTC market after
+  maintenance, where replay knows the strike a few seconds before live did. The second can
+  recur in the first market after any gap; one market a week per asset, so it is ignored.
+
+**Bug fixed.** The launch-night change that lets a late print fill a cancelled quote released
+that quote's budget too early: a newer quote could take it and both could fill. `fv_maker`
+exceeded its $25 cap in 7 of 90 markets ($9.62 in total, worst $29.40). Maker fills are now cut
+back to the cap, oldest fill first (commit "Broker: a late print on a cancelled quote can no
+longer breach the market cap", with a test). Replay of the day: over-cap markets 8 -> 0, takers
+unchanged, `fv_maker` 4,072 -> 4,050 contracts. Too small to justify a new version; `fv_maker`
+stays v1 and the seven recorded over-cap markets stay as they are. Bot restarted 15:24 UTC.
+
+**Changes.** No strategy change. All six remain version 1.
+
+**Hypothesis, stated before any test (do not test until there are 100+ windows).**
+H1: `fv_maker` v1 loses because a 1c margin is smaller than the move it is exposed to while its
+quote is stale. A margin of 2-3c would give far fewer fills with a markout near zero or better.
+Test by replay with `margin = 0.02` and `0.03` beside the baseline; tune on the older two thirds
+of windows, confirm on the newest third; judge by window-clustered P&L and by 60 s markout.
+If no margin gets the 60 s markout above zero, a 1 Hz maker has no edge here and that is the finding.
+
+**For the next review.**
+- Confirm no market exceeds its cap since 15:24 UTC:
+  `SELECT strategy, ticker, SUM(price*qty+fee) c FROM fills WHERE run='live' GROUP BY 1,2 HAVING c > 25.0001`
+  should list only the seven `fv_maker` markets closing between 11:15 and 15:15 UTC on 2026-11-26.
+- Run `scripts/markout.py` again. Does `ctl_random` stay near -2c, and `fv_maker` near -1.4c?
+- With about 96 windows a day, the verdict column starts to mean something from 2026-11-27.
+  H1 can be tested then, not before.
