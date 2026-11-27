@@ -140,3 +140,17 @@ sign and size of the basis bias correction (ETH/SOL/XRP are -1.5 to -1.9 bp, BTC
 is the worst), and the basis-noise term, which at std 0.4-0.8 bp is as large as the distance
 to the strike. A calibration table of `p_model` vs outcome for all ticks with tau < 60 (not
 only fills) would separate "model is wrong" from "fills are selected".
+
+## 2026-11-27 — stopped by the owner (02:35 UTC)
+
+The owner asked for the bot to be stopped (fan noise on this Mac). The launchd agent is removed
+(`scripts/botctl.sh uninstall`) and the daily review task is paused. **Do not restart the bot
+unless the owner asks.** Recording ends at 2026-11-27 02:34:57 UTC; anything after that is a
+deliberate gap, not a fault.
+
+State at the stop: 67 settled windows, 268 markets, 2,579 live fills, $11,592 staked, net
+-$517.42. By strategy: `fv_maker` -$276.88, `fv_late` -$155.78, `ctl_random` -$73.98,
+`fv_taker` -$57.19, `ctl_favorite` +$27.69, `ctl_fav_extreme` +$18.72. The 28 fills in the
+market open at the stop have no result; they will settle if the bot runs again within 7 days.
+The `fv_late` note above is still open. To resume: `scripts/botctl.sh start`, then re-enable
+the review task.
